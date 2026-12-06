@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- outer neon ring -->
+    <path
+        android:pathData="M54,54m-30,0a30,30 0 1,0 60,0a30,30 0 1,0 -60,0"
+        android:strokeColor="#22D3FF"
+        android:strokeAlpha="0.75"
+        android:strokeWidth="2" />
+    <!-- inner purple ring -->
+    <path
+        android:pathData="M54,54m-24,0a24,24 0 1,0 48,0a24,24 0 1,0 -48,0"
+        android:strokeColor="#8A4DFF"
+        android:strokeWidth="3.5" />
+    <!-- microphone capsule -->
+    <path
+        android:pathData="M49,41h10a5,5 0 0 1 5,5v8a5,5 0 0 1 -5,5h-10a5,5 0 0 1 -5,-5v-8a5,5 0 0 1 5,-5z"
+        android:strokeColor="#F1EAFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.6" />
+    <!-- microphone cradle and stand -->
+    <path
+        android:pathData="M41,53a13,13 0 0 0 26,0M54,66v6"
+        android:strokeColor="#F1EAFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.6" />
+</vector>

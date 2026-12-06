@@ -1,0 +1,81 @@
+package com.shadox.ai
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Stores the Gemini API key encrypted with a non-exportable AES-256-GCM key that lives in the
+ * Android Keystore. The key is never compiled into the APK, never logged, and never shown.
+ */
+object SecureKeyStore {
+    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+    private const val ALIAS = "shadox_gemini_key_v1"
+    private const val PREFS = "shadox_secure"
+    private const val PREF_BLOB = "blob"
+    private const val TRANSFORM = "AES/GCM/NoPadding"
+
+    private val SHAPE = Regex("^[A-Za-z0-9_.\\-]{20,200}$")
+
+    fun looksValid(key: String): Boolean = SHAPE.matches(key)
+
+    fun mask(key: String): String =
+        if (key.length <= 8) "••••" else key.take(4) + "••••••••" + key.takeLast(4)
+
+    private fun secretKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    fun save(context: Context, apiKey: String): Boolean {
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORM)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+            val iv = cipher.iv
+            val ct = cipher.doFinal(apiKey.toByteArray(Charsets.UTF_8))
+            val blob = Base64.encodeToString(iv + ct, Base64.NO_WRAP)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(PREF_BLOB, blob).commit()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun load(context: Context): String? {
+        return try {
+            val blob = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PREF_BLOB, null) ?: return null
+            val raw = Base64.decode(blob, Base64.NO_WRAP)
+            if (raw.size <= 12) return null
+            val iv = raw.copyOfRange(0, 12)
+            val ct = raw.copyOfRange(12, raw.size)
+            val cipher = Cipher.getInstance(TRANSFORM)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(PREF_BLOB).commit()
+    }
+}

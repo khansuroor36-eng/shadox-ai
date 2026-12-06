@@ -1,0 +1,88 @@
+# SHADOX AI — native Android app
+
+A real Android app (Kotlin, Jetpack Compose, Gradle). One glowing orb on pure black.
+Tap the orb, speak, SHADOX answers aloud with a deep voice. Tap while it speaks to interrupt.
+
+- Speech in: Android `SpeechRecognizer`
+- Speech out: Android `TextToSpeech` (deep male voice where the phone has one)
+- Brain: Google Gemini (REST, `gemini-3.8-flash` with automatic fallbacks)
+- No website, no WebView, no server, no Flask.
+
+## Honest status
+
+The APK was **not compiled or tested in the environment that wrote this code** (no Android SDK,
+no network). The project is built by the included GitHub Actions workflow. If the first build
+reports a compile error, paste the log lines to Claude and it will be fixed.
+
+## 1. Build the APK (Termux, one command)
+
+```bash
+pkg update -y && pkg install -y unzip
+termux-setup-storage            # once, allow storage
+cd ~
+unzip -o ~/storage/downloads/SHADOX_ANDROID_SOURCE.zip
+cd SHADOX_ANDROID
+bash build.sh
+```
+
+`build.sh` signs you in to GitHub (free account, one time), pushes the project to a **private**
+repo `shadox-ai`, builds on GitHub, downloads `SHADOX_AI.apk` to your Downloads folder and opens
+the installer. Takes about 5–8 minutes.
+
+Manual alternative: create a private GitHub repo, upload these files, open the **Actions** tab,
+run **Build SHADOX AI APK**, then download the `SHADOX_AI` artifact (a zip containing the APK).
+
+## 2. Install the APK
+
+1. Open `SHADOX_AI.apk` (Files > Download, or the installer `build.sh` opens).
+2. Android asks to allow installs from this source (Termux / Files): allow it.
+3. Tap **Install**. If Play Protect warns about an unknown developer, choose **Install anyway**
+   (the app is signed with your own personal key, not a Play Store key).
+
+## 3. Add your Gemini API key (in Termux)
+
+1. Get a free key: https://aistudio.google.com/apikey
+2. In Termux:
+
+```bash
+cd ~/SHADOX_ANDROID
+bash setup.sh
+```
+
+3. Prompt: `Enter your Google Gemini API Key:` — type or paste; nothing is shown.
+4. The key is checked with Google, saved privately in Termux (`~/.shadox`, mode 600) and sent to
+   the app. A dialog opens: tap **Save**. The app stores it encrypted (Android Keystore).
+
+Change the key later: `bash setup.sh --change`.
+
+## 4. Use it
+
+Open **SHADOX AI**, tap the orb, allow the microphone, speak. Colours: calm purple/blue (idle),
+bright cyan (listening, reacts to your voice), spinning arc (thinking), pulsing (speaking),
+red/orange (error, also spoken). Tap while it speaks to cut in.
+
+## Security design
+
+- The key is not in the APK, source, or logs, and the app never displays it.
+- Termux validates it over HTTPS (key passed to curl via stdin, not command line).
+- Handover uses an Android intent; nothing is stored until you tap Save on a dialog that shows
+  only a masked key.
+- In the app it is AES-256-GCM encrypted with a non-exportable Keystore key; requests send it in
+  the `x-goog-api-key` header over HTTPS only.
+- Limit: any app that holds a key must be able to use it, so on a rooted phone it can be
+  extracted. A truly keyless app needs your own server, which you ruled out. Use a free-tier key
+  you can revoke.
+
+## Voice notes
+
+The deep voice depends on the phone's TTS engine. For best results install
+**Speech Services by Google** and download an English (UK or US) male voice in
+Settings > System > Languages > Text-to-speech. The app picks a male voice and lowers the pitch.
+
+## Troubleshooting
+
+- *"I need a Gemini key"* — run `bash setup.sh`.
+- *Speech recognition not available* — install/enable Google app or Speech Services by Google.
+- *`bash setup.sh` says it cannot open SHADOX AI* — install the APK first.
+- *Build failed* — `bash build.sh` prints the failing log lines; send them to Claude.
+- Updates install over the old app (fixed signing key); your saved key is kept.
