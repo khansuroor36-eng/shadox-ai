@@ -11,14 +11,18 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stores the Gemini API key encrypted with a non-exportable AES-256-GCM key that lives in the
- * Android Keystore. The key is never compiled into the APK, never logged, and never shown.
+ * Stores API keys encrypted with a non-exportable AES-256-GCM key that lives in the Android
+ * Keystore. Keys are never compiled into the APK, never logged, and never shown.
  */
 object SecureKeyStore {
+    enum class Slot(val pref: String) {
+        GEMINI("blob"),          // same slot name as the first release, so existing installs keep working
+        ELEVEN("blob_eleven")
+    }
+
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val ALIAS = "shadox_gemini_key_v1"
     private const val PREFS = "shadox_secure"
-    private const val PREF_BLOB = "blob"
     private const val TRANSFORM = "AES/GCM/NoPadding"
 
     private val SHAPE = Regex("^[A-Za-z0-9_.\\-]{20,200}$")
@@ -45,7 +49,7 @@ object SecureKeyStore {
         return gen.generateKey()
     }
 
-    fun save(context: Context, apiKey: String): Boolean {
+    fun save(context: Context, apiKey: String, slot: Slot = Slot.GEMINI): Boolean {
         return try {
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.ENCRYPT_MODE, secretKey())
@@ -53,16 +57,16 @@ object SecureKeyStore {
             val ct = cipher.doFinal(apiKey.toByteArray(Charsets.UTF_8))
             val blob = Base64.encodeToString(iv + ct, Base64.NO_WRAP)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(PREF_BLOB, blob).commit()
+                .edit().putString(slot.pref, blob).commit()
         } catch (e: Exception) {
             false
         }
     }
 
-    fun load(context: Context): String? {
+    fun load(context: Context, slot: Slot = Slot.GEMINI): String? {
         return try {
             val blob = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(PREF_BLOB, null) ?: return null
+                .getString(slot.pref, null) ?: return null
             val raw = Base64.decode(blob, Base64.NO_WRAP)
             if (raw.size <= 12) return null
             val iv = raw.copyOfRange(0, 12)
@@ -75,7 +79,7 @@ object SecureKeyStore {
         }
     }
 
-    fun clear(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(PREF_BLOB).commit()
+    fun clear(context: Context, slot: Slot) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(slot.pref).commit()
     }
 }

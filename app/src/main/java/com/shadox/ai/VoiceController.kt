@@ -34,6 +34,7 @@ class VoiceController(context: Context) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newCachedThreadPool()
+    private val player = SpeechPlayer(app, main) { level = it }
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -114,6 +115,7 @@ class VoiceController(context: Context) {
     private fun silence() {
         lastUtterance = ""
         tts?.stop()
+        player.stop()
     }
 
     // ---------------------------------------------------------------- listening
@@ -132,6 +134,7 @@ class VoiceController(context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, VoiceConfig.language(app))
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, app.packageName)
         }
         level = 0f
@@ -193,7 +196,7 @@ class VoiceController(context: Context) {
     // ---------------------------------------------------------------- thinking
 
     private fun ask(text: String) {
-        val key = SecureKeyStore.load(app)
+        val key = SecureKeyStore.load(app, SecureKeyStore.Slot.GEMINI)
         if (key == null) {
             fail("I need a Gemini key. Run setup dot S H in Termux, then try again.")
             return
@@ -239,15 +242,52 @@ class VoiceController(context: Context) {
 
     // ---------------------------------------------------------------- speaking
 
+    /** ElevenLabs when its key is saved, otherwise (or if it fails) the phone's own voice. */
     private fun speak(raw: String, my: Int) {
-        val t = tts
-        if (t == null || !ttsReady) {
-            state = State.IDLE
-            return
-        }
         val clean = raw.replace(Regex("[*#`_~>]+"), "").replace(Regex("\\s+"), " ").trim()
         val sentences = splitSentences(clean)
         if (sentences.isEmpty()) {
+            state = State.IDLE
+            return
+        }
+        val elKey = SecureKeyStore.load(app, SecureKeyStore.Slot.ELEVEN)
+        if (elKey == null) {
+            speakAndroid(sentences, my)
+            return
+        }
+        val hindi = VoiceConfig.hindiVoiceId(app)
+        val normal = VoiceConfig.voiceId(app)
+        player.speak(
+            sentences,
+            elKey,
+            { s -> if (hasDevanagari(s)) hindi else normal },
+            VoiceConfig.speed(app),
+            object : SpeechPlayer.Listener {
+                override fun onFirstAudio() {
+                    if (my == turn && state == State.THINKING) state = State.SPEAKING
+                }
+
+                override fun onFinished() {
+                    if (my == turn && (state == State.SPEAKING || state == State.THINKING)) state = State.IDLE
+                }
+
+                override fun onFailed(error: ElevenLabsClient.ElevenException, startedSpeaking: Boolean) {
+                    if (my != turn) return
+                    if (error.kind == ElevenLabsClient.Kind.KEY || startedSpeaking) {
+                        fail(error.spoken)
+                    } else {
+                        speakAndroid(sentences, my) // quiet fallback to the phone's voice
+                    }
+                }
+            }
+        )
+    }
+
+    private fun hasDevanagari(s: String): Boolean = s.any { it in 'ऀ'..'ॿ' }
+
+    private fun speakAndroid(sentences: List<String>, my: Int) {
+        val t = tts
+        if (t == null || !ttsReady) {
             state = State.IDLE
             return
         }

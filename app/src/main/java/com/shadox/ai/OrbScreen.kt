@@ -91,7 +91,7 @@ fun OrbScreen(vc: VoiceController, onOrbTap: () -> Unit) {
         VoiceController.State.IDLE -> 1f + 0.025f * breathe
         VoiceController.State.LISTENING -> 1.02f + 0.16f * level + 0.01f * breathe
         VoiceController.State.THINKING -> 0.97f + 0.03f * breathe
-        VoiceController.State.SPEAKING -> 1f + 0.055f * beat
+        VoiceController.State.SPEAKING -> 1f + 0.02f * beat + 0.14f * level
         VoiceController.State.ERROR -> 1f
     }
     val sc by animateFloatAsState(scaleTarget, tween(160), label = "scale")
