@@ -231,7 +231,7 @@ class VoiceController(context: Context) {
                 showNotice("I didn't catch that. Tap and try again.")
             }
             SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
-            SpeechRecognizer.ERROR_LANGUAGE_CANNOT_CHECK_SUPPORT -> {
+            SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT -> {
                 if (useLanguageHint && VoiceConfig.language(app) != "auto") {
                     useLanguageHint = false // retry with the phone's own language
                     retry(0L)

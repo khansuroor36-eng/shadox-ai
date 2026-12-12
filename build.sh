@@ -64,16 +64,25 @@ git push -u origin main --force-with-lease >/dev/null 2>&1 || git push -u origin
 
 # ---------------------------------------------------------------- wait for the build
 say "Starting the build on GitHub (takes about 4-8 minutes)..."
+SHA="$(git rev-parse HEAD)"
 RUN=""
-for _ in $(seq 1 20); do
+pick_run() {
+  gh run list --workflow build.yml --limit 20 --json databaseId,headSha \
+    -q ".[] | select(.headSha==\"$SHA\") | .databaseId" 2>/dev/null | head -n 1
+}
+# Only accept the run for THIS upload, never an older finished run (that would download an old APK).
+for _ in $(seq 1 15); do
   sleep 3
-  RUN="$(gh run list --workflow build.yml --branch main --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null)"
+  RUN="$(pick_run)"
   [ -n "$RUN" ] && break
 done
 if [ -z "$RUN" ]; then
-  gh workflow run build.yml >/dev/null 2>&1
-  sleep 6
-  RUN="$(gh run list --workflow build.yml --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null)"
+  gh workflow run build.yml --ref main >/dev/null 2>&1
+  for _ in $(seq 1 15); do
+    sleep 3
+    RUN="$(pick_run)"
+    [ -n "$RUN" ] && break
+  done
 fi
 [ -n "$RUN" ] || die "The build did not start. Open github.com/$OWNER/$REPO_NAME/actions to see why."
 
@@ -81,8 +90,11 @@ gh run watch "$RUN" --exit-status >/dev/null 2>&1
 STATUS=$?
 if [ "$STATUS" -ne 0 ]; then
   printf '\n'
-  say "The build failed. Last lines of the log:"
-  gh run view "$RUN" --log-failed 2>/dev/null | tail -n 40
+  say "The build failed. The error lines from the log:"
+  gh run view "$RUN" --log-failed 2>&1 \
+    | grep -E "e: file|error:|Unresolved|Could not" \
+    | sed -E 's/^build[[:space:]]+UNKNOWN STEP[[:space:]]+[0-9TZ:.-]+[[:space:]]//; s#file:///home/runner/work/[^/]+/[^/]+/##' \
+    | cut -c1-230 | head -n 20
   die "Build failed. Open github.com/$OWNER/$REPO_NAME/actions/runs/$RUN for the full log."
 fi
 
