@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.max
@@ -114,6 +115,20 @@ fun OrbScreen(vc: VoiceController, onOrbTap: () -> Unit) {
                 letterSpacing = 8.sp
             )
         )
+
+        if (vc.notice.isNotEmpty()) {
+            BasicText(
+                text = vc.notice,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 32.dp, vertical = 56.dp),
+                style = TextStyle(
+                    color = if (state == VoiceController.State.ERROR) Color(0xFFFF8FA8) else Color(0xFF9C8FD0),
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+            )
+        }
 
         Box(
             modifier = Modifier

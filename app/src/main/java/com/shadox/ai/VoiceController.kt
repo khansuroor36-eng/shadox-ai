@@ -1,16 +1,19 @@
 package com.shadox.ai
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +33,11 @@ class VoiceController(context: Context) {
         private set
     var level by mutableFloatStateOf(0f)
         private set
+
+    /** Short, human-readable status shown under the orb only when something needs saying. */
+    var notice by mutableStateOf("")
+        private set
+    private var noticeToken = 0
 
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -120,26 +128,140 @@ class VoiceController(context: Context) {
 
     // ---------------------------------------------------------------- listening
 
-    private fun startListening() {
-        if (!SpeechRecognizer.isRecognitionAvailable(app)) {
-            fail("Speech recognition is not available on this phone.")
+    private var retriesLeft = 0
+    private var useLanguageHint = true
+    private var useDefaultService = false
+
+    private fun showNotice(msg: String) {
+        notice = msg
+        val t = ++noticeToken
+        main.postDelayed({ if (t == noticeToken) notice = "" }, 7000)
+    }
+
+    /** The Google speech service, if installed. Vendor default services are often the broken part. */
+    private fun googleService(): ComponentName? {
+        return try {
+            app.packageManager
+                .queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+                .firstOrNull { it.serviceInfo.packageName == "com.google.android.googlequicksearchbox" }
+                ?.let { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun startListening(fresh: Boolean = true) {
+        if (fresh) {
+            retriesLeft = 2
+            useLanguageHint = true
+            useDefaultService = false
+            notice = ""
+        }
+        val anyService = try {
+            app.packageManager
+                .queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0).isNotEmpty()
+        } catch (e: Exception) {
+            true
+        }
+        if (!anyService && !SpeechRecognizer.isRecognitionAvailable(app)) {
+            fail("No speech recognition service found. Install or enable the Google app, or Speech Services by Google.")
             return
         }
         turn++
         destroyRecognizer()
-        val rec = SpeechRecognizer.createSpeechRecognizer(app)
+        val comp = if (useDefaultService) null else googleService()
+        val rec = try {
+            if (comp != null) SpeechRecognizer.createSpeechRecognizer(app, comp)
+            else SpeechRecognizer.createSpeechRecognizer(app)
+        } catch (e: Exception) {
+            null
+        }
+        if (rec == null) {
+            fail("Speech recognition could not start. Make sure the Google app is installed and enabled.")
+            return
+        }
         rec.setRecognitionListener(listener)
         recognizer = rec
+        val lang = VoiceConfig.language(app)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, VoiceConfig.language(app))
+            if (useLanguageHint && lang != "auto") putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, app.packageName)
         }
         level = 0f
         state = State.LISTENING
-        rec.startListening(intent)
+        try {
+            rec.startListening(intent)
+        } catch (e: Exception) {
+            Log.w("SHADOX", "startListening threw ${e.javaClass.simpleName}")
+            handleRecognizerError(SpeechRecognizer.ERROR_CLIENT)
+        }
+    }
+
+    private fun errorName(code: Int): String = when (code) {
+        1 -> "NETWORK_TIMEOUT"; 2 -> "NETWORK"; 3 -> "AUDIO"; 4 -> "SERVER"; 5 -> "CLIENT"
+        6 -> "SPEECH_TIMEOUT"; 7 -> "NO_MATCH"; 8 -> "RECOGNIZER_BUSY"; 9 -> "INSUFFICIENT_PERMISSIONS"
+        10 -> "TOO_MANY_REQUESTS"; 11 -> "SERVER_DISCONNECTED"; 12 -> "LANGUAGE_NOT_SUPPORTED"
+        13 -> "LANGUAGE_UNAVAILABLE"; 14 -> "CANNOT_CHECK_SUPPORT"; else -> "UNKNOWN"
+    }
+
+    private fun handleRecognizerError(error: Int) {
+        level = 0f
+        Log.w("SHADOX", "SpeechRecognizer error $error ${errorName(error)}") // code only, never speech text
+        val tag = " (error $error)"
+        when (error) {
+            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                state = State.IDLE
+                showNotice("I didn't catch that. Tap and try again.")
+            }
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
+            SpeechRecognizer.ERROR_LANGUAGE_CANNOT_CHECK_SUPPORT -> {
+                if (useLanguageHint && VoiceConfig.language(app) != "auto") {
+                    useLanguageHint = false // retry with the phone's own language
+                    retry(0L)
+                } else {
+                    fail("That speech language isn't available. Open the Google app > Settings > Voice and download it$tag")
+                }
+            }
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                fail("I need microphone permission. Allow it in Android Settings > Apps > SHADOX AI > Permissions$tag")
+            SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+            SpeechRecognizer.ERROR_SERVER_DISCONNECTED, SpeechRecognizer.ERROR_TOO_MANY_REQUESTS,
+            SpeechRecognizer.ERROR_SERVER -> {
+                if (retriesLeft > 0) {
+                    retriesLeft--
+                    if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED) {
+                        useDefaultService = true // the Google service failed to bind: try the system default
+                    }
+                    retry(450L)
+                } else {
+                    fail(
+                        when (error) {
+                            SpeechRecognizer.ERROR_AUDIO ->
+                                "I can't use the microphone. Another app or a Bluetooth device may be using it$tag"
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                                "The speech recognizer is busy. Please try again in a moment$tag"
+                            SpeechRecognizer.ERROR_CLIENT ->
+                                "Speech recognition could not start. Check the Google app is installed and enabled$tag"
+                            else -> "Google's speech service had a problem. Please try again$tag"
+                        }
+                    )
+                }
+            }
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                fail("I can't reach Google's speech service. Check your internet connection$tag")
+            else -> fail("Speech recognition failed$tag")
+        }
+    }
+
+    private fun retry(delayMs: Long) {
+        val t = turn
+        destroyRecognizer()
+        main.postDelayed({
+            if (t == turn && state == State.LISTENING) startListening(false)
+        }, delayMs)
     }
 
     private fun destroyRecognizer() {
@@ -179,18 +301,7 @@ class VoiceController(context: Context) {
             }
         }
 
-        override fun onError(error: Int) {
-            level = 0f
-            when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                SpeechRecognizer.ERROR_CLIENT,
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> state = State.IDLE
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                    fail("I need microphone permission to hear you.")
-                else -> fail("Speech recognition ran into a problem. Please try again.")
-            }
-        }
+        override fun onError(error: Int) = handleRecognizerError(error)
     }
 
     // ---------------------------------------------------------------- thinking
@@ -320,6 +431,8 @@ class VoiceController(context: Context) {
     /** Show the error state; speak the message, then settle back to idle. */
     private fun fail(message: String) {
         val my = ++turn
+        destroyRecognizer()
+        showNotice(message)
         state = State.ERROR
         val t = tts
         if (t != null && ttsReady) {

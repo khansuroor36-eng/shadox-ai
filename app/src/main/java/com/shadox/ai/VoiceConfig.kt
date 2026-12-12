@@ -29,6 +29,6 @@ object VoiceConfig {
     /** 0.7 .. 1.2 (ElevenLabs range). */
     fun speed(c: Context): Float = prefs(c).getFloat("speed", 1.0f).coerceIn(0.7f, 1.2f)
 
-    /** Speech-recognition language tag, e.g. en-IN, hi-IN, en-US. */
-    fun language(c: Context): String = prefs(c).getString("language", "en-IN") ?: "en-IN"
+    /** Speech-recognition language tag (en-IN, hi-IN, ...) or "auto" = the phone's own language. */
+    fun language(c: Context): String = prefs(c).getString("language", "auto") ?: "auto"
 }
