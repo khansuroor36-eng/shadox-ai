@@ -100,3 +100,11 @@ Settings > System > Languages > Text-to-speech. The app picks a male voice and l
 
 Phase 1 (Gemini + ElevenLabs voice + orb states + Termux two-key setup): written, **not compiled or run by me**.
 Phases 2-6 (wake word, phone control, search/memory, reminders/screen, settings) are not started.
+
+## Diagnostics (no PC needed)
+
+Long-press the **SHADOX** title to open the diagnostics panel. Tap **RUN TEST** to check, in order:
+microphone permission, speech-recognition services, Gemini, ElevenLabs, audio playback. Then tap the
+orb and speak; the panel lists each stage (recognition started, text received, Gemini request and
+response, ElevenLabs request, playback). It never shows keys or what you said. Same lines go to
+Logcat with the tag `SHADOX`.

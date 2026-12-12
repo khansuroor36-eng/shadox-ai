@@ -36,6 +36,7 @@ object ElevenLabsClient {
             .put("model_id", VoiceConfig.MODEL_ID)
             .put("voice_settings", settings)
 
+        Diag.log("elevenlabs request voice=${voiceId.take(6)}.. chars=${text.length}")
         val conn = URL("$BASE$voiceId?output_format=mp3_44100_64").openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -51,10 +52,13 @@ object ElevenLabsClient {
             if (code in 200..299) {
                 val bytes = conn.inputStream.use { it.readBytes() }
                 if (bytes.isEmpty()) throw ElevenException(Kind.OTHER, "empty audio")
+                Diag.log("elevenlabs audio received bytes=${bytes.size}")
                 return bytes
             }
             val err = (conn.errorStream ?: conn.inputStream).bufferedReader().use { it.readText() }
-            throw classify(code, err)
+            val ex = classify(code, err)
+            Diag.log("elevenlabs error http=$code kind=${ex.kind}")
+            throw ex
         } catch (e: ElevenException) {
             throw e
         } catch (e: IOException) {

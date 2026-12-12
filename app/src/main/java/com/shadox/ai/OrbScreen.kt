@@ -14,7 +14,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,9 +40,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -56,6 +62,7 @@ private fun palette(s: VoiceController.State): Pair<Color, Color> = when (s) {
 @Composable
 fun OrbScreen(vc: VoiceController, onOrbTap: () -> Unit) {
     val state = vc.state
+    var showDiag by remember { mutableStateOf(false) }
     val target = palette(state)
     val a by animateColorAsState(target.first, tween(600), label = "colorA")
     val b by animateColorAsState(target.second, tween(600), label = "colorB")
@@ -107,7 +114,9 @@ fun OrbScreen(vc: VoiceController, onOrbTap: () -> Unit) {
             text = "SHADOX",
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 28.dp),
+                .padding(top = 16.dp)
+                .pointerInput(Unit) { detectTapGestures(onLongPress = { showDiag = !showDiag }) }
+                .padding(12.dp),
             style = TextStyle(
                 color = Color(0xFFB9A8FF),
                 fontSize = 14.sp,
@@ -277,6 +286,36 @@ fun OrbScreen(vc: VoiceController, onOrbTap: () -> Unit) {
                         onClick = onOrbTap
                     )
             )
+        }
+
+        // Diagnostics panel: long-press the SHADOX title to show or hide.
+        if (showDiag) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 72.dp, start = 10.dp, end = 10.dp)
+                    .fillMaxWidth()
+                    .background(Color(0xEE000000))
+                    .padding(10.dp)
+            ) {
+                BasicText(
+                    text = "RUN TEST  (long-press SHADOX to close)",
+                    modifier = Modifier
+                        .clickable { vc.runSelfTest() }
+                        .padding(vertical = 8.dp),
+                    style = TextStyle(color = Color(0xFF22D3FF), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                )
+                Diag.lines.takeLast(16).forEach { line ->
+                    BasicText(
+                        text = line,
+                        style = TextStyle(
+                            color = Color(0xFFCFC7F2),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    )
+                }
+            }
         }
     }
 }

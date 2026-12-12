@@ -85,6 +85,7 @@ object GeminiClient {
                 JSONObject().put("maxOutputTokens", 1024).put("temperature", 0.8)
             )
 
+        Diag.log("gemini request model=$model turns=${history.size}")
         val conn = URL("${BASE}${model}:generateContent").openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -100,10 +101,13 @@ object GeminiClient {
                 val raw = conn.inputStream.bufferedReader().use { it.readText() }
                 val text = extractText(raw)
                 if (text.isBlank()) throw GeminiException(Kind.OTHER, "empty reply")
+                Diag.log("gemini response received chars=${text.length}")
                 return text
             }
             val err = (conn.errorStream ?: conn.inputStream).bufferedReader().use { it.readText() }
-            throw classify(code, err)
+            val ex = classify(code, err)
+            Diag.log("gemini error http=$code kind=${ex.kind}")
+            throw ex
         } catch (e: GeminiException) {
             throw e
         } catch (e: IOException) {

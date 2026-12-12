@@ -141,6 +141,7 @@ class SpeechPlayer(
             mp.setOnPreparedListener {
                 if (s.cancelled) return@setOnPreparedListener
                 it.start()
+                Diag.log("audio playback started")
                 if (!s.started) {
                     s.started = true
                     l.onFirstAudio()
@@ -152,7 +153,8 @@ class SpeechPlayer(
                 f.delete()
                 if (!s.cancelled) playNext(s, l)
             }
-            mp.setOnErrorListener { _, _, _ ->
+            mp.setOnErrorListener { _, what, extra ->
+                Diag.log("audio playback error what=$what extra=$extra")
                 releasePlayer()
                 f.delete()
                 if (!s.cancelled) playNext(s, l)
@@ -167,6 +169,7 @@ class SpeechPlayer(
     }
 
     private fun finish(s: Session, l: Listener) {
+        Diag.log("audio playback finished")
         if (session === s) session = null
         releasePlayer()
         onLevel(0f)

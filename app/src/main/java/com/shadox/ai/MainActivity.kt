@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         voice = VoiceController(this)
+        voice.announceBuild()
 
         setContent {
             OrbScreen(vc = voice, onOrbTap = ::handleTap)

@@ -1,6 +1,9 @@
 package com.shadox.ai
 
+import android.Manifest
 import android.content.ComponentName
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -129,6 +132,7 @@ class VoiceController(context: Context) {
     // ---------------------------------------------------------------- listening
 
     private var retriesLeft = 0
+    private var readyFired = false
     private var useLanguageHint = true
     private var useDefaultService = false
 
@@ -191,7 +195,17 @@ class VoiceController(context: Context) {
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, app.packageName)
         }
         level = 0f
+        readyFired = false
         state = State.LISTENING
+        val myListen = turn
+        Diag.log("recognition started service=${if (comp != null) "google" else "default"} lang=${if (useLanguageHint) lang else "auto"} try=${3 - retriesLeft}")
+        // Watchdog: some phones never call back at all when the speech service cannot bind.
+        main.postDelayed({
+            if (myListen == turn && state == State.LISTENING && !readyFired) {
+                Diag.log("recognizer gave no response within 5s")
+                handleRecognizerError(SpeechRecognizer.ERROR_CLIENT)
+            }
+        }, 5000)
         try {
             rec.startListening(intent)
         } catch (e: Exception) {
@@ -209,7 +223,7 @@ class VoiceController(context: Context) {
 
     private fun handleRecognizerError(error: Int) {
         level = 0f
-        Log.w("SHADOX", "SpeechRecognizer error $error ${errorName(error)}") // code only, never speech text
+        Diag.log("recognition error $error ${errorName(error)}")
         val tag = " (error $error)"
         when (error) {
             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
@@ -278,10 +292,25 @@ class VoiceController(context: Context) {
     }
 
     private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() {}
+        override fun onReadyForSpeech(params: Bundle?) {
+            readyFired = true
+            Diag.log("microphone ready - speak now")
+        }
+
+        override fun onBeginningOfSpeech() {
+            Diag.log("speech detected")
+        }
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
+        override fun onEndOfSpeech() {
+            Diag.log("end of speech, waiting for text")
+            val t = turn
+            main.postDelayed({
+                if (t == turn && state == State.LISTENING) {
+                    Diag.log("no text 10s after speech ended")
+                    handleRecognizerError(SpeechRecognizer.ERROR_NETWORK_TIMEOUT)
+                }
+            }, 10000)
+        }
         override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
@@ -295,8 +324,10 @@ class VoiceController(context: Context) {
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()?.trim()
             if (text.isNullOrEmpty()) {
+                Diag.log("recognition returned empty text")
                 state = State.IDLE
             } else {
+                Diag.log("recognized text received chars=${text.length}")
                 ask(text)
             }
         }
@@ -313,6 +344,7 @@ class VoiceController(context: Context) {
             return
         }
         state = State.THINKING
+        Diag.log("sending text to gemini")
         val my = ++turn
         history.add("user" to text)
         while (history.size > 20) history.removeAt(0)
@@ -442,6 +474,71 @@ class VoiceController(context: Context) {
         main.postDelayed({
             if (my == turn && state == State.ERROR) state = State.IDLE
         }, 6000)
+    }
+
+    // ---------------------------------------------------------------- diagnostics
+
+    fun announceBuild() {
+        val v = try {
+            app.packageManager.getPackageInfo(app.packageName, 0).versionName
+        } catch (e: Exception) {
+            "?"
+        }
+        Diag.log("SHADOX build $v")
+        showNotice("build $v")
+    }
+
+    /** Tests each stage in order and stops at the first failure. Results appear in the panel. */
+    fun runSelfTest() {
+        cancelAll()
+        Diag.log("--- self-test ---")
+        val mic = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        Diag.log("1 microphone permission: ${if (mic) "granted" else "MISSING"}")
+        if (!mic) return
+        val pkgs = try {
+            app.packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+                .map { it.serviceInfo.packageName }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val avail = SpeechRecognizer.isRecognitionAvailable(app)
+        Diag.log("2 recognition services: ${if (pkgs.isEmpty()) "NONE" else pkgs.joinToString()} available=$avail")
+        if (pkgs.isEmpty() && !avail) return
+        val gKey = SecureKeyStore.load(app, SecureKeyStore.Slot.GEMINI)
+        if (gKey == null) {
+            Diag.log("3 gemini: no key saved - run bash setup.sh")
+            return
+        }
+        worker.execute {
+            try {
+                val r = GeminiClient.ask(gKey, listOf("user" to "Reply with the single word OK."))
+                Diag.log("3 gemini OK (${r.length} chars)")
+            } catch (e: GeminiClient.GeminiException) {
+                Diag.log("3 gemini FAILED ${e.kind}")
+                return@execute
+            } catch (e: Exception) {
+                Diag.log("3 gemini FAILED ${e.javaClass.simpleName}")
+                return@execute
+            }
+            val eKey = SecureKeyStore.load(app, SecureKeyStore.Slot.ELEVEN)
+            if (eKey == null) {
+                Diag.log("4 elevenlabs: no key saved (phone voice is used instead)")
+                return@execute
+            }
+            main.post {
+                player.speak(
+                    listOf("Systems online."), eKey, { VoiceConfig.voiceId(app) }, VoiceConfig.speed(app),
+                    object : SpeechPlayer.Listener {
+                        override fun onFirstAudio() { Diag.log("5 audio playing - did you hear it?") }
+                        override fun onFinished() { Diag.log("6 now tap the orb and speak a sentence") }
+                        override fun onFailed(error: ElevenLabsClient.ElevenException, startedSpeaking: Boolean) {
+                            Diag.log("4 elevenlabs FAILED ${error.kind}")
+                        }
+                    }
+                )
+            }
+        }
     }
 
     // ---------------------------------------------------------------- voice choice

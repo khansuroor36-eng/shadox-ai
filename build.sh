@@ -109,5 +109,10 @@ if command -v termux-open >/dev/null 2>&1; then
 else
   say "Open it manually: Files > Download > SHADOX_AI.apk"
 fi
+NUM="$(gh run view "$RUN" --json number -q .number 2>/dev/null)"
+if [ -n "$NUM" ]; then
+  say "This is build 1.0.$NUM. When SHADOX opens it shows 'build 1.0.$NUM' under the orb for a few"
+  say "seconds. If you see a different number, the OLD app is still installed - uninstall it, install again."
+fi
 say "After installing, run:  bash setup.sh"
 printf '\n'
