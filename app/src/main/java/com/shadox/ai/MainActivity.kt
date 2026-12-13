@@ -43,9 +43,14 @@ class MainActivity : ComponentActivity() {
         if (hasMic) voice.onOrbTap() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    override fun onStart() {
+        super.onStart()
+        voice.greetIfNeeded() // once per activation
+    }
+
     override fun onStop() {
         super.onStop()
-        voice.cancelAll() // never keep the mic or voice running in the background
+        voice.endSession() // never keep the mic or voice running in the background
     }
 
     override fun onDestroy() {

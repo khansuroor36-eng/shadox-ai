@@ -9,12 +9,14 @@ import java.util.Locale
 /** ElevenLabs text-to-speech over HTTPS. The key goes only in the xi-api-key header. */
 object ElevenLabsClient {
 
-    enum class Kind { KEY, QUOTA, VOICE, NETWORK, OTHER }
+    enum class Kind { KEY, PERMISSION, BLOCKED, QUOTA, VOICE, NETWORK, OTHER }
 
     class ElevenException(val kind: Kind, detail: String) : Exception(detail) {
         val spoken: String
             get() = when (kind) {
                 Kind.KEY -> "ElevenLabs rejected the API key. Run change API dot S H in Termux."
+                Kind.PERMISSION -> "Your ElevenLabs key is not allowed to use text to speech. Create a key with that permission."
+                Kind.BLOCKED -> "ElevenLabs blocked free use from this network. Turn off any VPN, or use a paid plan."
                 Kind.QUOTA -> "The ElevenLabs voice quota is used up. I'll use the phone's own voice."
                 Kind.VOICE -> "That ElevenLabs voice is not available on your plan."
                 Kind.NETWORK -> "I can't reach ElevenLabs right now."
@@ -56,9 +58,7 @@ object ElevenLabsClient {
                 return bytes
             }
             val err = (conn.errorStream ?: conn.inputStream).bufferedReader().use { it.readText() }
-            val ex = classify(code, err)
-            Diag.log("elevenlabs error http=$code kind=${ex.kind}")
-            throw ex
+            throw classify(code, err)
         } catch (e: ElevenException) {
             throw e
         } catch (e: IOException) {
@@ -70,12 +70,17 @@ object ElevenLabsClient {
 
     private fun classify(code: Int, body: String): ElevenException {
         val low = body.lowercase(Locale.ROOT)
+        val status = Regex("\"status\"\\s*:\\s*\"([a-z_]+)\"").find(low)?.groupValues?.get(1) ?: "none"
+        Diag.log("elevenlabs error http=$code status=$status")
         return when {
-            low.contains("quota_exceeded") || code == 429 -> ElevenException(Kind.QUOTA, "quota")
+            status == "quota_exceeded" || code == 429 -> ElevenException(Kind.QUOTA, "quota")
+            status == "missing_permissions" -> ElevenException(Kind.PERMISSION, "permission")
+            status == "detected_unusual_activity" || low.contains("unusual activity") ->
+                ElevenException(Kind.BLOCKED, "blocked")
             low.contains("paid_plan_required") || low.contains("payment_required") ||
                 low.contains("voice_not_found") || low.contains("library voices") ||
                 code == 402 || code == 404 -> ElevenException(Kind.VOICE, "voice unavailable ($code)")
-            code == 401 || code == 403 || low.contains("invalid_api_key") ->
+            code == 401 || code == 403 || status == "invalid_api_key" ->
                 ElevenException(Kind.KEY, "key rejected ($code)")
             code >= 500 -> ElevenException(Kind.OTHER, "server $code")
             else -> ElevenException(Kind.OTHER, "http $code")

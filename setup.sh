@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # SHADOX AI - API key setup (run in Termux, after the APK is installed).
 #
-#   bash setup.sh                  first-time setup (asks for both keys; reuses saved ones)
-#   bash setup.sh --change         re-enter both keys
-#   bash setup.sh --change gemini  re-enter only the Gemini key
-#   bash setup.sh --change eleven  re-enter only the ElevenLabs key
+#   bash setup.sh            first-time setup (reuses a saved key)
+#   bash setup.sh --change   re-enter the Gemini key
 #   (bash change_api.sh does the same as --change)
 #
-# Keys are typed hidden, checked against Google / ElevenLabs, saved in private files
-# (mode 600) and handed to the SHADOX AI app, which stores them encrypted in the Android
-# Keystore. Keys are never printed, never logged and never inside the APK.
+# The Gemini key (one key for both the AI brain and the voice) is typed hidden, checked
+# against Google, saved in a private file (mode 600) and handed to the SHADOX AI app, which
+# stores it encrypted in the Android Keystore. Never printed, never logged, never in the APK.
 
 set +x
 set -u
@@ -17,26 +15,21 @@ set -u
 PKG_NAME="com.shadox.ai"
 DIR="${SHADOX_HOME:-$HOME/.shadox}"
 GFILE="$DIR/gemini_key"
-EFILE="$DIR/eleven_key"
 GEMINI_URL="https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
-ELEVEN_URL="https://api.elevenlabs.io/v1/models"
 
 CHANGE=0
-WHICH="both"
 if [ "${1:-}" = "--change" ]; then
   CHANGE=1
-  WHICH="${2:-both}"
-  case "$WHICH" in both|gemini|eleven) ;; *) printf 'Usage: bash setup.sh --change [gemini|eleven]\n'; exit 1 ;; esac
 fi
 
 die() { printf '\n  x %s\n\n' "$1" >&2; exit 1; }
 say() { printf '  %s\n' "$1"; }
 
 TMP="$(mktemp 2>/dev/null || echo "$HOME/.shadox_tmp.$$")"
-trap 'rm -f "$TMP"; unset GKEY EKEY' EXIT
+trap 'rm -f "$TMP"; unset GKEY' EXIT
 
 printf '\n'
-if [ "$CHANGE" = 1 ]; then printf '  SHADOX AI - Change API Keys\n'; else printf '  SHADOX AI - First Time Setup\n'; fi
+if [ "$CHANGE" = 1 ]; then printf '  SHADOX AI - Change Gemini API Key\n'; else printf '  SHADOX AI - First Time Setup\n'; fi
 printf '  ----------------------------\n\n'
 
 if ! command -v curl >/dev/null 2>&1; then
@@ -46,7 +39,6 @@ fi
 command -v am >/dev/null 2>&1 || die "The 'am' command is missing. Run this inside Termux on the phone."
 
 GKEY=""
-EKEY=""
 
 saved() { [ -s "$1" ] && tr -d '\r\n ' < "$1"; }
 
@@ -74,7 +66,7 @@ http_code() { # http_code <header-name> <key> <url>
 }
 
 # ---------------------------------------------------------------- Gemini
-if [ "$WHICH" = both ] || [ "$WHICH" = gemini ]; then
+if true; then
   if [ "$CHANGE" = 0 ] && GKEY="$(saved "$GFILE")" && [ -n "$GKEY" ]; then
     say "Gemini key already saved - reusing it."
   else
@@ -103,62 +95,22 @@ if [ "$WHICH" = both ] || [ "$WHICH" = gemini ]; then
   printf '\n'
 fi
 
-# ---------------------------------------------------------------- ElevenLabs
-if [ "$WHICH" = both ] || [ "$WHICH" = eleven ]; then
-  if [ "$CHANGE" = 0 ] && EKEY="$(saved "$EFILE")" && [ -n "$EKEY" ]; then
-    say "ElevenLabs key already saved - reusing it."
-  else
-    EKEY=""
-    say "Get an ElevenLabs key at: https://elevenlabs.io/app/settings/api-keys"
-    say "(Press Enter with nothing typed to skip; SHADOX then uses the phone's own voice.)"
-    printf '\n'
-    ask_hidden "Enter your ElevenLabs API Key:"
-    EKEY="$REPLY_KEY"; REPLY_KEY=""
-    if [ -z "$EKEY" ]; then
-      say "Skipped. You can add it later with: bash change_api.sh eleven"
-    else
-      case "$EKEY" in
-        sk-ant-*|gsk_*|AIza*) die "That looks like a key for a different service. An ElevenLabs key usually starts with sk_." ;;
-      esac
-      shape_ok "$EKEY" || die "That does not look like an ElevenLabs API key."
-      say "Checking the ElevenLabs key..."
-      CODE="$(http_code xi-api-key "$EKEY" "$ELEVEN_URL")"
-      case "$CODE" in
-        200) say "ElevenLabs key accepted." ;;
-        401|403)
-          if grep -q 'missing_permissions' "$TMP" 2>/dev/null; then
-            say "Key accepted (it has restricted permissions - make sure Text to Speech is allowed)."
-          else
-            die "ElevenLabs rejected the key. Check it at elevenlabs.io/app/settings/api-keys and run this again."
-          fi ;;
-        000) die "Could not reach ElevenLabs. Check your internet connection and run this again." ;;
-        *)   die "ElevenLabs answered with an unexpected status ($CODE). Try again in a minute." ;;
-      esac
-      store "$EFILE" "$EKEY"
-      say "ElevenLabs key saved privately in $DIR."
-    fi
-  fi
-  printf '\n'
-fi
+# old versions kept a second key file - remove it
+rm -f "$DIR/eleven_key" 2>/dev/null
 
 # ---------------------------------------------------------------- gather what to send
 [ -n "$GKEY" ] || GKEY="$(saved "$GFILE")"
-[ -n "$EKEY" ] || EKEY="$(saved "$EFILE")"
 [ -n "$GKEY" ] || die "No Gemini key is saved yet. Run: bash setup.sh"
 
-say "Sending the keys to SHADOX AI..."
-if [ -n "$EKEY" ]; then
-  OUT="$(am start -W -n "$PKG_NAME/.ImportKeyActivity" --es gemini "$GKEY" --es eleven "$EKEY" 2>&1)"; RC=$?
-else
-  OUT="$(am start -W -n "$PKG_NAME/.ImportKeyActivity" --es gemini "$GKEY" 2>&1)"; RC=$?
-fi
-unset GKEY EKEY
+say "Sending the key to SHADOX AI..."
+OUT="$(am start -W -n "$PKG_NAME/.ImportKeyActivity" --es gemini "$GKEY" 2>&1)"; RC=$?
+unset GKEY
 
 if [ "$RC" -ne 0 ] || printf '%s' "$OUT" | grep -qiE 'error|exception|does not exist|unable to'; then
   printf '\n'
   say "Could not open SHADOX AI. Is the APK installed?"
   say "Install SHADOX_AI.apk first, then run: bash setup.sh"
-  say "(Your keys stay saved in Termux, so you will not have to type them again.)"
+  say "(Your key stays saved in Termux, so you will not have to type it again.)"
   printf '\n'
   exit 1
 fi

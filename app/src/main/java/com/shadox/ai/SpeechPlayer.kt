@@ -9,9 +9,9 @@ import java.io.File
 import kotlin.math.sqrt
 
 /**
- * Speaks a list of sentences with ElevenLabs. Sentences are fetched one after another on a
- * background thread while earlier ones are already playing, so the first words start quickly.
- * Everything that touches state runs on the main thread. stop() cancels instantly.
+ * Speaks text with Gemini TTS. Chunks are fetched one after another on a background thread
+ * while earlier ones already play. Everything that touches state runs on the main thread.
+ * stop() cancels instantly. The deep voice gets an extra on-device pitch drop (tempo unchanged).
  */
 class SpeechPlayer(
     private val context: Context,
@@ -21,12 +21,14 @@ class SpeechPlayer(
     interface Listener {
         fun onFirstAudio()
         fun onFinished()
-        fun onFailed(error: ElevenLabsClient.ElevenException, startedSpeaking: Boolean)
+        fun onFailed(error: GeminiTtsClient.TtsException, startedSpeaking: Boolean)
     }
+
+    private class Item(val file: File, val keep: Boolean, val pitch: Float)
 
     private class Session {
         @Volatile var cancelled = false
-        val ready = ArrayDeque<File>()
+        val ready = ArrayDeque<Item>()
         var producerDone = false
         var playing = false
         var started = false
@@ -36,11 +38,15 @@ class SpeechPlayer(
     private var player: MediaPlayer? = null
     private var visualizer: Visualizer? = null
 
+    /**
+     * [cacheName]: if given, the first chunk is stored on the phone and reused next time
+     * (used for the greeting so it costs one API call, ever).
+     */
     fun speak(
-        sentences: List<String>,
+        texts: List<String>,
         apiKey: String,
-        voiceFor: (String) -> String,
-        speed: Float,
+        style: String?,
+        cacheName: String?,
         listener: Listener
     ) {
         stop()
@@ -48,31 +54,47 @@ class SpeechPlayer(
         session = s
 
         Thread {
-            var defaultOnly = false
             try {
-                for (text in sentences) {
+                var voice = GeminiTtsClient.resolveVoice(context, apiKey)
+                for ((i, text) in texts.withIndex()) {
                     if (s.cancelled) return@Thread
-                    var voice = if (defaultOnly) VoiceConfig.voiceId(context) else voiceFor(text)
-                    val bytes = try {
-                        ElevenLabsClient.synthesize(apiKey, voice, text, speed)
-                    } catch (e: ElevenLabsClient.ElevenException) {
-                        if (e.kind == ElevenLabsClient.Kind.VOICE && voice != VoiceConfig.voiceId(context)) {
-                            // e.g. a library voice on a free plan: use the default voice from now on
-                            defaultOnly = true
-                            voice = VoiceConfig.voiceId(context)
-                            ElevenLabsClient.synthesize(apiKey, voice, text, speed)
+                    val cacheFile = if (cacheName != null && i == 0) {
+                        File(context.filesDir, "${cacheName}_${voice.hashCode()}.wav")
+                    } else {
+                        null
+                    }
+                    val item: Item
+                    if (cacheFile != null && cacheFile.length() > 1000) {
+                        Diag.log("using cached audio")
+                        item = Item(cacheFile, true, VoiceConfig.pitchFor(voice))
+                    } else {
+                        val wav = try {
+                            GeminiTtsClient.synthesize(apiKey, voice, text, style)
+                        } catch (e: GeminiTtsClient.TtsException) {
+                            if (e.kind == GeminiTtsClient.Kind.MODEL && voice.startsWith("voice_")) {
+                                // the custom voice is gone or unusable: forget it and use the prebuilt one
+                                VoiceConfig.clearDesigned(context)
+                                voice = VoiceConfig.FALLBACK_VOICE
+                                GeminiTtsClient.synthesize(apiKey, voice, text, style)
+                            } else {
+                                throw e
+                            }
+                        }
+                        if (s.cancelled) return@Thread
+                        if (cacheFile != null) {
+                            cacheFile.writeBytes(wav)
+                            item = Item(cacheFile, true, VoiceConfig.pitchFor(voice))
                         } else {
-                            throw e
+                            val f = File.createTempFile("shadox_tts", ".wav", context.cacheDir)
+                            f.writeBytes(wav)
+                            item = Item(f, false, VoiceConfig.pitchFor(voice))
                         }
                     }
-                    if (s.cancelled) return@Thread
-                    val f = File.createTempFile("shadox_tts", ".mp3", context.cacheDir)
-                    f.writeBytes(bytes)
                     main.post {
                         if (s.cancelled) {
-                            f.delete()
+                            if (!item.keep) item.file.delete()
                         } else {
-                            s.ready.addLast(f)
+                            s.ready.addLast(item)
                             if (!s.playing) playNext(s, listener)
                         }
                     }
@@ -83,7 +105,7 @@ class SpeechPlayer(
                         if (!s.playing && s.ready.isEmpty()) finish(s, listener)
                     }
                 }
-            } catch (e: ElevenLabsClient.ElevenException) {
+            } catch (e: GeminiTtsClient.TtsException) {
                 main.post {
                     if (!s.cancelled) {
                         val started = s.started
@@ -96,10 +118,7 @@ class SpeechPlayer(
                     if (!s.cancelled) {
                         val started = s.started
                         stop()
-                        listener.onFailed(
-                            ElevenLabsClient.ElevenException(ElevenLabsClient.Kind.OTHER, "unexpected"),
-                            started
-                        )
+                        listener.onFailed(GeminiTtsClient.TtsException(GeminiTtsClient.Kind.OTHER, "unexpected"), started)
                     }
                 }
             }
@@ -110,7 +129,7 @@ class SpeechPlayer(
     fun stop() {
         session?.let { s ->
             s.cancelled = true
-            s.ready.forEach { it.delete() }
+            s.ready.forEach { if (!it.keep) it.file.delete() }
             s.ready.clear()
         }
         session = null
@@ -121,8 +140,8 @@ class SpeechPlayer(
     // ---------------------------------------------------------------- internals
 
     private fun playNext(s: Session, l: Listener) {
-        val f = s.ready.removeFirstOrNull()
-        if (f == null) {
+        val item = s.ready.removeFirstOrNull()
+        if (item == null) {
             s.playing = false
             if (s.producerDone) finish(s, l)
             return
@@ -137,10 +156,16 @@ class SpeechPlayer(
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            mp.setDataSource(f.absolutePath)
+            mp.setDataSource(item.file.absolutePath)
             mp.setOnPreparedListener {
                 if (s.cancelled) return@setOnPreparedListener
                 it.start()
+                try {
+                    // deeper voice, same tempo
+                    it.playbackParams = it.playbackParams.setPitch(item.pitch).setSpeed(1.0f)
+                } catch (e: Exception) {
+                    Diag.log("pitch shift unavailable on this phone")
+                }
                 Diag.log("audio playback started")
                 if (!s.started) {
                     s.started = true
@@ -150,20 +175,20 @@ class SpeechPlayer(
             }
             mp.setOnCompletionListener {
                 releasePlayer()
-                f.delete()
+                if (!item.keep) item.file.delete()
                 if (!s.cancelled) playNext(s, l)
             }
             mp.setOnErrorListener { _, what, extra ->
                 Diag.log("audio playback error what=$what extra=$extra")
                 releasePlayer()
-                f.delete()
+                if (!item.keep) item.file.delete()
                 if (!s.cancelled) playNext(s, l)
                 true
             }
             mp.prepareAsync()
         } catch (e: Exception) {
             releasePlayer()
-            f.delete()
+            if (!item.keep) item.file.delete()
             if (!s.cancelled) playNext(s, l)
         }
     }

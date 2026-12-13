@@ -16,8 +16,7 @@ import javax.crypto.spec.GCMParameterSpec
  */
 object SecureKeyStore {
     enum class Slot(val pref: String) {
-        GEMINI("blob"),          // same slot name as the first release, so existing installs keep working
-        ELEVEN("blob_eleven")
+        GEMINI("blob")           // same slot name as the first release, so existing installs keep working
     }
 
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -77,6 +76,11 @@ object SecureKeyStore {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** Removes anything a previous version stored for a service SHADOX no longer uses. */
+    fun purgeLegacy(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("blob_eleven").apply()
     }
 
     fun clear(context: Context, slot: Slot) {

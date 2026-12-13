@@ -46,6 +46,7 @@ class VoiceController(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newCachedThreadPool()
     private val player = SpeechPlayer(app, main) { level = it }
+    private var greeted = false
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -56,6 +57,7 @@ class VoiceController(context: Context) {
     private var lastUtterance = ""
 
     init {
+        SecureKeyStore.purgeLegacy(app)
         tts = TextToSpeech(app) { status ->
             main.post {
                 if (status == TextToSpeech.SUCCESS) {
@@ -385,7 +387,7 @@ class VoiceController(context: Context) {
 
     // ---------------------------------------------------------------- speaking
 
-    /** ElevenLabs when its key is saved, otherwise (or if it fails) the phone's own voice. */
+    /** Gemini voice (dark custom voice) - or the phone's own voice if that fails. */
     private fun speak(raw: String, my: Int) {
         val clean = raw.replace(Regex("[*#`_~>]+"), "").replace(Regex("\\s+"), " ").trim()
         val sentences = splitSentences(clean)
@@ -393,40 +395,79 @@ class VoiceController(context: Context) {
             state = State.IDLE
             return
         }
-        val elKey = SecureKeyStore.load(app, SecureKeyStore.Slot.ELEVEN)
-        if (elKey == null) {
+        val key = SecureKeyStore.load(app, SecureKeyStore.Slot.GEMINI)
+        if (key == null) {
             speakAndroid(sentences, my)
             return
         }
-        val hindi = VoiceConfig.hindiVoiceId(app)
-        val normal = VoiceConfig.voiceId(app)
-        player.speak(
-            sentences,
-            elKey,
-            { s -> if (hasDevanagari(s)) hindi else normal },
-            VoiceConfig.speed(app),
-            object : SpeechPlayer.Listener {
-                override fun onFirstAudio() {
-                    if (my == turn && state == State.THINKING) state = State.SPEAKING
-                }
-
-                override fun onFinished() {
-                    if (my == turn && (state == State.SPEAKING || state == State.THINKING)) state = State.IDLE
-                }
-
-                override fun onFailed(error: ElevenLabsClient.ElevenException, startedSpeaking: Boolean) {
-                    if (my != turn) return
-                    if (error.kind == ElevenLabsClient.Kind.KEY || startedSpeaking) {
-                        fail(error.spoken)
-                    } else {
-                        speakAndroid(sentences, my) // quiet fallback to the phone's voice
-                    }
-                }
+        player.speak(chunk(sentences), key, VoiceConfig.STYLE, null, object : SpeechPlayer.Listener {
+            override fun onFirstAudio() {
+                if (my == turn && state == State.THINKING) state = State.SPEAKING
             }
-        )
+
+            override fun onFinished() {
+                if (my == turn && (state == State.SPEAKING || state == State.THINKING)) state = State.IDLE
+            }
+
+            override fun onFailed(error: GeminiTtsClient.TtsException, startedSpeaking: Boolean) {
+                if (my != turn) return
+                // Never lose the answer: show the voice problem, and still speak with the phone's voice.
+                showNotice(error.spoken)
+                if (startedSpeaking) state = State.IDLE else speakAndroid(sentences, my)
+            }
+        })
     }
 
-    private fun hasDevanagari(s: String): Boolean = s.any { it in 'ऀ'..'ॿ' }
+    /** Groups sentences into few requests (each Gemini TTS call counts against rate limits). */
+    private fun chunk(sentences: List<String>): List<String> {
+        val out = ArrayList<String>()
+        val buf = StringBuilder()
+        for (s in sentences) {
+            if (buf.isNotEmpty() && buf.length + s.length > 320) {
+                out.add(buf.toString().trim())
+                buf.setLength(0)
+            }
+            buf.append(s).append(' ')
+        }
+        if (buf.isNotBlank()) out.add(buf.toString().trim())
+        return out
+    }
+
+    // ---------------------------------------------------------------- greeting
+
+    fun greetingEnabled(): Boolean = VoiceConfig.greetingEnabled(app)
+    fun setGreetingEnabled(on: Boolean) = VoiceConfig.setGreetingEnabled(app, on)
+
+    /** Speaks the entertainment greeting once per activation (each time the app comes to the front). */
+    fun greetIfNeeded() {
+        if (greeted || !VoiceConfig.greetingEnabled(app) || state != State.IDLE) return
+        val key = SecureKeyStore.load(app, SecureKeyStore.Slot.GEMINI) ?: return
+        greeted = true
+        val my = ++turn
+        state = State.THINKING
+        Diag.log("greeting started")
+        player.speak(listOf(VoiceConfig.GREETING_TEXT), key, VoiceConfig.STYLE, "greeting_v1", object : SpeechPlayer.Listener {
+            override fun onFirstAudio() {
+                if (my == turn && state == State.THINKING) state = State.SPEAKING
+            }
+
+            override fun onFinished() {
+                if (my == turn && (state == State.SPEAKING || state == State.THINKING)) state = State.IDLE
+            }
+
+            override fun onFailed(error: GeminiTtsClient.TtsException, startedSpeaking: Boolean) {
+                if (my != turn) return
+                showNotice(error.spoken)
+                state = State.IDLE
+            }
+        })
+    }
+
+    /** The app left the foreground: the next time it opens counts as a new activation. */
+    fun endSession() {
+        greeted = false
+        cancelAll()
+    }
 
     private fun speakAndroid(sentences: List<String>, my: Int) {
         val t = tts
@@ -521,19 +562,15 @@ class VoiceController(context: Context) {
                 Diag.log("3 gemini FAILED ${e.javaClass.simpleName}")
                 return@execute
             }
-            val eKey = SecureKeyStore.load(app, SecureKeyStore.Slot.ELEVEN)
-            if (eKey == null) {
-                Diag.log("4 elevenlabs: no key saved (phone voice is used instead)")
-                return@execute
-            }
             main.post {
+                Diag.log("4 gemini voice request")
                 player.speak(
-                    listOf("Systems online."), eKey, { VoiceConfig.voiceId(app) }, VoiceConfig.speed(app),
+                    listOf("Systems online."), gKey, VoiceConfig.STYLE, null,
                     object : SpeechPlayer.Listener {
                         override fun onFirstAudio() { Diag.log("5 audio playing - did you hear it?") }
                         override fun onFinished() { Diag.log("6 now tap the orb and speak a sentence") }
-                        override fun onFailed(error: ElevenLabsClient.ElevenException, startedSpeaking: Boolean) {
-                            Diag.log("4 elevenlabs FAILED ${error.kind}")
+                        override fun onFailed(error: GeminiTtsClient.TtsException, startedSpeaking: Boolean) {
+                            Diag.log("4 gemini voice FAILED ${error.kind}")
                         }
                     }
                 )
@@ -552,7 +589,7 @@ class VoiceController(context: Context) {
                 t.setLanguage(Locale.getDefault())
             }
         }
-        t.setPitch(0.72f)          // deeper
+        t.setPitch(0.6f)           // deeper
         t.setSpeechRate(0.95f)     // slightly measured
         try {
             val lang = t.voice?.locale?.language ?: "en"

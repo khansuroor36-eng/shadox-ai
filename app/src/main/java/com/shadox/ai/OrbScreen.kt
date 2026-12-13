@@ -63,6 +63,7 @@ private fun palette(s: VoiceController.State): Pair<Color, Color> = when (s) {
 fun OrbScreen(vc: VoiceController, onOrbTap: () -> Unit) {
     val state = vc.state
     var showDiag by remember { mutableStateOf(false) }
+    var greetOn by remember { mutableStateOf(vc.greetingEnabled()) }
     val target = palette(state)
     val a by animateColorAsState(target.first, tween(600), label = "colorA")
     val b by animateColorAsState(target.second, tween(600), label = "colorB")
@@ -298,6 +299,16 @@ fun OrbScreen(vc: VoiceController, onOrbTap: () -> Unit) {
                     .background(Color(0xEE000000))
                     .padding(10.dp)
             ) {
+                BasicText(
+                    text = "GREETING: ${if (greetOn) "ON" else "OFF"}  (tap to change)",
+                    modifier = Modifier
+                        .clickable {
+                            greetOn = !greetOn
+                            vc.setGreetingEnabled(greetOn)
+                        }
+                        .padding(vertical = 8.dp),
+                    style = TextStyle(color = Color(0xFFB45CFF), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                )
                 BasicText(
                     text = "RUN TEST  (long-press SHADOX to close)",
                     modifier = Modifier
